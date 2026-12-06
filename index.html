@@ -1940,7 +1940,7 @@ c.st.hp = derive(c).hpMax;
 return c;
 };
 const LIVE = true;
-const LLVER = "1.0.70";
+const LLVER = "1.0.71";
 const SLOTLOC = ["The Rusted Crow", "Ashfall Road"];
 const DUMMYC = mkKael();
 const INIT = LIVE ? [null, null, null] : [mkKael(), mkMirelle(), null];
@@ -2612,7 +2612,7 @@ const DM = (() => {
     "- ORIGINAL NAMES: invent your own names for creatures, spells, items, places, gods and people. Never use names owned by Wizards of the Coast, such as Beholder, Mind Flayer, Displacer Beast, Githyanki, Drow, Forgotten Realms or Greyhawk places, gods and named characters, or spells named after wizards. Common folklore creatures (goblin, wolf, skeleton, troll, dragon) and generic items are fine.",
     "- WHO LIVES IN SETTLEMENTS: only these twelve races reside in towns and cities. Most common by far: Humans, then Elves and Dwarves (Humans most of all). Next: Halflings, Half Elves and Tieflings. Then Gnomes. Rare in cities but not unheard of: Half Orcs, Dragonborn, Dark Elves, Grey Dwarves and Orcs, with Orcs the rarest; rare ones draw stares or suspicion, and Orcs have a bad reputation though they are sometimes allowed into establishments. Beasts, monsters and other peoples live outside settlements and never walk the streets as townsfolk.",
     "- CREATURES WITH PICTURES: the app has an illustration, description and stat card for these creatures: " + BEAST_NAMES + ". Close variants share a card (a black bear, dire wolf, tiger, jackal or crocodile all use one). When a scene calls for an animal, monster, undead or generic enemy, choose from this list first and use the creature's name; creatures not on the list are fine when the story truly needs one. Never make ents for items or objects; items live in the inventory. Give every creature or generic hostile group (a bandit, a skeleton, a wolf pack) the type CREATURE in ents, and keep NPC for named individuals with their own story. Never make a CREATURE entry for an ordinary townsperson or a random member of a race such as an elf or a dwarf.",
-    "- Wrap the first mention of every notable NPC, place, creature or special object in [[double brackets]], like [[Mara Venn]]. Add an entry for each new one in ents. Bracket the same name again later only if the player may want to tap it.",
+    "- Wrap the first mention of every notable NPC, place, creature or special object in [[double brackets]], like [[Mara Venn]]. Add an entry in ents for EVERY [[bracketed]] name in the SAME reply, with a full description d. Never skip this, even in short replies; the codex shows nothing for a name without an entry. Bracket the same name again later only if the player may want to tap it.",
     "",
     "CHAPTERS",
     "- Chapters are only a record of the story. Never plan chapters or the length of the campaign in advance, and never mention chapters to the player inside the narration. Let the story unfold from what the player does. A new chapter begins when the story naturally turns a corner: an arc resolves, a big change of place or situation, a time skip. That is usually after 10 to 20 turns, but let it happen on its own. Campaigns tend to end up around 10 to 15 chapters; do not aim for that. If the story reaches a natural ending, or the character retires, you may close it then.",
@@ -2826,13 +2826,23 @@ const DM = (() => {
     return { msgs: msgs, userForHist: text };
   };
 
-  const call = async (messages, model, key) => {
+
+  // ask Claude to write codex entries for bracketed names that have none
+  const missing = (dm, narr) => { const out = []; String(narr || "").replace(/\[\[([^\]]{1,60})\]\]/g, (m, n) => { n = n.trim(); const e = dm.ents && dm.ents[n]; if ((!e || !e.d) && out.indexOf(n) < 0) out.push(n); return m; }); return out.slice(0, 6); };
+  const fill = async (names, narr, model, key) => {
+    const sys = "You write codex entries for a dark fantasy tabletop story. Reply with ONLY JSON: {\"ents\":[{\"n\":\"exact name\",\"t\":\"NPC | LOCATION | CREATURE\",\"a\":\"friendly | enemy | unknown (NPC and CREATURE only)\",\"k\":\"city | tavern | dungeon | wild | other (LOCATION only)\",\"d\":\"3 to 4 sentences. NPC: looks, job, what they want, one thing they hide. LOCATION: sights, sounds, smells, who uses it, one hint of what lies beneath. CREATURE: what it is and how it behaves\"}]}. Stay consistent with the passage; invent only what fits it.";
+    const res = await call([{ role: "user", content: "Passage:\n" + String(narr).slice(0, 2400) + "\n\nWrite an entry for each of these names: " + names.join(", ") }], model, key, sys, 1200);
+    if (res.error) return [];
+    let o = null; try { const t0 = String(res.text), a0 = t0.indexOf("{"), b0 = t0.lastIndexOf("}"); o = JSON.parse(t0.slice(a0, b0 + 1)); } catch (x) { o = null; }
+    return o && Array.isArray(o.ents) ? clean({ narration: "", ents: o.ents }).ents.filter((e) => names.indexOf(e.n) >= 0) : [];
+  };
+  const call = async (messages, model, key, sys, maxTok) => {
     let resp;
     try {
       resp = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" },
-        body: JSON.stringify({ model: model, max_tokens: 1600, system: [{ type: "text", text: SYSTEM, cache_control: { type: "ephemeral" } }], messages: messages })
+        body: JSON.stringify({ model: model, max_tokens: maxTok || 3000, system: [{ type: "text", text: sys || SYSTEM, cache_control: { type: "ephemeral" } }], messages: messages })
       });
     } catch (e) { return { error: "Could not reach Claude. Check your connection. If you opened this file straight from disk, try the localhost launcher instead. (" + (e && e.message ? e.message : "network error") + ")" }; }
     let j = null;
@@ -2849,8 +2859,9 @@ const DM = (() => {
     return { text: txt, stop: j && j.stop_reason, cost: cost };
   };
 
-  return { chapOf, money, session, costOf, cfg, setKey, setModel, setMem, usage, resetUsage, MODELS, SYSTEM, blank, getDM, parts, parseReply, clean, applyMech, applyMemory, buildMessages, call };
+  return { chapOf, money, session, costOf, cfg, setKey, setModel, setMem, usage, resetUsage, MODELS, SYSTEM, blank, getDM, parts, parseReply, clean, applyMech, applyMemory, buildMessages, call, missing, fill };
 })();
+try { window.LLDM = DM; } catch (x) {}
 
 class Component extends DCLogic {
 renderVals() {
@@ -3926,6 +3937,7 @@ async function dmSendImpl(text, o) {
     else if (ap.conc && nc.st.conc) patch.pendConc = ap.conc;
     return patch;
   });
+  try { const miss = DM.missing(dm1, r.narration); if (miss.length) DM.fill(miss, r.narration, cfg.model, cfg.key).then((es) => { if (!es.length) return; dmSet((dm) => { const en = Object.assign({}, dm.ents); es.forEach((e) => { const o0 = en[e.n] || {}; en[e.n] = Object.assign({}, o0, { t: e.t, d: e.d || o0.d || "", a: e.a || o0.a || "", k: e.k || o0.k || "" }); }); try { PORT.kick(en, dmImg, () => this.setState({ cloudTick: Date.now() })); } catch (x) {} return Object.assign({}, dm, { ents: en }); }); }); } catch (x) {}
   }
 const dmSend = dmSendImpl.bind(this);
 
