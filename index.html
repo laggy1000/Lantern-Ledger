@@ -1940,7 +1940,7 @@ c.st.hp = derive(c).hpMax;
 return c;
 };
 const LIVE = true;
-const LLVER = "1.0.71";
+const LLVER = "1.0.72";
 const SLOTLOC = ["The Rusted Crow", "Ashfall Road"];
 const DUMMYC = mkKael();
 const INIT = LIVE ? [null, null, null] : [mkKael(), mkMirelle(), null];
@@ -2829,12 +2829,24 @@ const DM = (() => {
 
   // ask Claude to write codex entries for bracketed names that have none
   const missing = (dm, narr) => { const out = []; String(narr || "").replace(/\[\[([^\]]{1,60})\]\]/g, (m, n) => { n = n.trim(); const e = dm.ents && dm.ents[n]; if ((!e || !e.d) && out.indexOf(n) < 0) out.push(n); return m; }); return out.slice(0, 6); };
+  const fillSt = { busy: {}, err: {} };
   const fill = async (names, narr, model, key) => {
-    const sys = "You write codex entries for a dark fantasy tabletop story. Reply with ONLY JSON: {\"ents\":[{\"n\":\"exact name\",\"t\":\"NPC | LOCATION | CREATURE\",\"a\":\"friendly | enemy | unknown (NPC and CREATURE only)\",\"k\":\"city | tavern | dungeon | wild | other (LOCATION only)\",\"d\":\"3 to 4 sentences. NPC: looks, job, what they want, one thing they hide. LOCATION: sights, sounds, smells, who uses it, one hint of what lies beneath. CREATURE: what it is and how it behaves\"}]}. Stay consistent with the passage; invent only what fits it.";
-    const res = await call([{ role: "user", content: "Passage:\n" + String(narr).slice(0, 2400) + "\n\nWrite an entry for each of these names: " + names.join(", ") }], model, key, sys, 1200);
-    if (res.error) return [];
-    let o = null; try { const t0 = String(res.text), a0 = t0.indexOf("{"), b0 = t0.lastIndexOf("}"); o = JSON.parse(t0.slice(a0, b0 + 1)); } catch (x) { o = null; }
-    return o && Array.isArray(o.ents) ? clean({ narration: "", ents: o.ents }).ents.filter((e) => names.indexOf(e.n) >= 0) : [];
+    const sys = "You write codex entries for a dark fantasy tabletop story. Reply with ONLY JSON: {\"ents\":[{\"n\":\"exact name\",\"t\":\"NPC | LOCATION | CREATURE\",\"a\":\"friendly | enemy | unknown (NPC and CREATURE only)\",\"k\":\"city | tavern | dungeon | wild | other (LOCATION only)\",\"d\":\"3 to 4 sentences. NPC: looks, job, what they want, one thing they hide. LOCATION: sights, sounds, smells, who uses it, one hint of what lies beneath. CREATURE: what it is and how it behaves\"}]}. Use each name exactly as given. Stay consistent with the passage; invent only what fits it.";
+    names.forEach((n) => { fillSt.busy[n] = 1; delete fillSt.err[n]; });
+    let out = [], msg = "";
+    try {
+      const res = await call([{ role: "user", content: "Passage:\n" + String(narr).slice(0, 2400) + "\n\nWrite an entry for each of these names: " + names.join(", ") }], model, key, sys, 1200);
+      if (res.error) msg = res.error;
+      else {
+        let o = null; try { const t0 = String(res.text), a0 = t0.indexOf("{"), b0 = t0.lastIndexOf("}"); o = JSON.parse(t0.slice(a0, b0 + 1)); } catch (x) { o = null; }
+        let list = o && Array.isArray(o.ents) ? clean({ narration: "", ents: o.ents }).ents : [];
+        if (names.length === 1 && list.length === 1) list[0].n = names[0];
+        list.forEach((e) => { const hit = names.find((n) => n.toLowerCase() === e.n.toLowerCase()); if (hit && e.d) { e.n = hit; out.push(e); } });
+        if (!out.length) msg = "Claude did not return an entry.";
+      }
+    } catch (x) { msg = "Could not write the entry (" + (x && x.message ? x.message : x) + ")."; }
+    names.forEach((n) => { delete fillSt.busy[n]; if (!out.some((e) => e.n === n)) fillSt.err[n] = msg || "Claude did not return an entry."; });
+    return out;
   };
   const call = async (messages, model, key, sys, maxTok) => {
     let resp;
@@ -2859,7 +2871,7 @@ const DM = (() => {
     return { text: txt, stop: j && j.stop_reason, cost: cost };
   };
 
-  return { chapOf, money, session, costOf, cfg, setKey, setModel, setMem, usage, resetUsage, MODELS, SYSTEM, blank, getDM, parts, parseReply, clean, applyMech, applyMemory, buildMessages, call, missing, fill };
+  return { chapOf, money, session, costOf, cfg, setKey, setModel, setMem, usage, resetUsage, MODELS, SYSTEM, blank, getDM, parts, parseReply, clean, applyMech, applyMemory, buildMessages, call, missing, fill, fillSt };
 })();
 try { window.LLDM = DM; } catch (x) {}
 
@@ -3329,7 +3341,11 @@ if (e && e.t === "NPC") {
   else if (PORT.st.busy[ek]) rows.push(P("Painting a portrait…"));
   else if (PORT.cfg().key) { if (PORT.st.err[ek]) rows.push(P("Portrait failed: " + PORT.st.err[ek])); rows.push(BR([BTN(PORT.st.err[ek] ? "Retry portrait" : "Paint portrait", () => { PORT.retry(ek, e, dmImg, () => this.setState({ cloudTick: Date.now() })); this.setState({ cloudTick: Date.now() }); }, { bg: "rgba(0,0,0,.8)", c: "#f3e6c4" })])); }
 }
-rows.push(P(e ? (e.d || (bs ? bs.d : "")) : "Claude has not described this yet. Ask about it in the story."));
+if ((!e || !e.d) && !bs) {
+  const fk = ek || nm;
+  if (DM.fillSt.busy[fk]) rows.push(P("Claude is writing this entry…"));
+  else { rows.push(P("Claude has not described this yet." + (DM.fillSt.err[fk] ? " (" + DM.fillSt.err[fk] + ")" : ""))); rows.push(BR([BTN("Ask Claude to describe it", () => dmFillOne(nm), { bg: "rgba(0,0,0,.8)", c: "#f3e6c4" })])); }
+} else rows.push(P(e ? (e.d || (bs ? bs.d : "")) : ""));
 if (bs) {
   rows.push(H("Basic stats"));
   rows.push(CH([{ l: "TYPE", v: bs.ty }, { l: "CR", v: bs.cr }, { l: "AC", v: bs.ac }, { l: "HP", v: bs.hp }]));
@@ -3937,7 +3953,7 @@ async function dmSendImpl(text, o) {
     else if (ap.conc && nc.st.conc) patch.pendConc = ap.conc;
     return patch;
   });
-  try { const miss = DM.missing(dm1, r.narration); if (miss.length) DM.fill(miss, r.narration, cfg.model, cfg.key).then((es) => { if (!es.length) return; dmSet((dm) => { const en = Object.assign({}, dm.ents); es.forEach((e) => { const o0 = en[e.n] || {}; en[e.n] = Object.assign({}, o0, { t: e.t, d: e.d || o0.d || "", a: e.a || o0.a || "", k: e.k || o0.k || "" }); }); try { PORT.kick(en, dmImg, () => this.setState({ cloudTick: Date.now() })); } catch (x) {} return Object.assign({}, dm, { ents: en }); }); }); } catch (x) {}
+  try { dmFillNames(DM.missing(dm1, r.narration), r.narration); } catch (x) {}
   }
 const dmSend = dmSendImpl.bind(this);
 
@@ -3987,7 +4003,22 @@ const dmBegin = () => {
   const b = ["[BEGIN] Open the campaign for this character. Establish where they are and why, give them an immediate hook that fits their background, and end on a concrete situation. Do not summarise their sheet. Use the full length allowance for this opening."];
   dmSend(b.join(" "), { hidden: true });
 };
-const dmOpenEnt = (name) => this.setState((p) => ({ ps: (p.ps || []).concat([{ k: "dment", o: { name: name } }]), msg: "" }));
+const dmFillNames = (names, narr) => {
+  const c0 = DM.cfg(); if (!names.length || !c0.key) return;
+  const bump = () => this.setState({ cloudTick: Date.now() });
+  const pr = DM.fill(names, narr, c0.model, c0.key); bump();
+  pr.then((es) => { if (es.length) dmSet((dm) => { const en = Object.assign({}, dm.ents); es.forEach((e) => { const o0 = en[e.n] || {}; en[e.n] = Object.assign({}, o0, { t: e.t, d: e.d, a: e.a || o0.a || "", k: e.k || o0.k || "" }); }); try { PORT.kick(en, dmImg, bump); } catch (x) {} return Object.assign({}, dm, { ents: en }); }); bump(); });
+};
+const dmFillOne = (name) => {
+  const f = dmFresh(); if (!f.c) return; const dm = DM.getDM(f.c);
+  const ek = Object.keys(dm.ents || {}).find((x) => x.toLowerCase() === String(name).toLowerCase());
+  if (ek && dm.ents[ek].d) return;
+  if (DM.fillSt.busy[ek || name]) return;
+  let ctx = ""; for (let i = dm.story.length - 1; i >= 0 && !ctx; i--) { const b = dm.story[i]; if (b.k === "dm" && b.t && b.t.toLowerCase().indexOf("[[" + String(name).toLowerCase() + "]]") >= 0) ctx = b.t; }
+  if (!ctx) ctx = dm.story.filter((b) => b.k === "dm").slice(-2).map((b) => b.t).join("\n") + "\n" + (dm.sum || "");
+  dmFillNames([ek || name], ctx);
+};
+const dmOpenEnt = (name) => { this.setState((p) => ({ ps: (p.ps || []).concat([{ k: "dment", o: { name: name } }]), msg: "" })); try { dmFillOne(name); } catch (x) {} };
 const dmRetryGo = () => { const rt = s.dmRetry; if (rt) dmSend(rt.text, rt.o); };
 const dmUndo = () => {
   const f = dmFresh();
