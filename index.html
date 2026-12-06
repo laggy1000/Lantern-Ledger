@@ -1940,7 +1940,7 @@ c.st.hp = derive(c).hpMax;
 return c;
 };
 const LIVE = true;
-const LLVER = "1.0.69";
+const LLVER = "1.0.70";
 const SLOTLOC = ["The Rusted Crow", "Ashfall Road"];
 const DUMMYC = mkKael();
 const INIT = LIVE ? [null, null, null] : [mkKael(), mkMirelle(), null];
@@ -2541,11 +2541,11 @@ const PORT = (() => {
           const r = await fetch("https://api.openai.com/v1/images/generations", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + key }, body: JSON.stringify(body), signal: ac.signal });
           clearTimeout(tm);
           const j = await r.json().catch(() => ({}));
-          if (r.ok && j.data && j.data[0] && j.data[0].b64_json) return { img: await shrink(j.data[0].b64_json) };
+          if (r.ok && j.data && j.data[0] && j.data[0].b64_json) { try { return { img: await shrink(j.data[0].b64_json) }; } catch (x2) { return { error: "Image came back but could not be read (" + (x2 && x2.message ? x2.message : x2) + ")." }; } }
           last = (j.error && j.error.message) || ("Error " + r.status);
           if (r.status === 401 || r.status === 429) return { error: last };
           if (r.status !== 400 && r.status !== 404) break;
-        } catch (x) { clearTimeout(tm); last = x && x.name === "AbortError" ? "Timed out." : "Could not reach OpenAI."; break; }
+        } catch (x) { clearTimeout(tm); last = x && x.name === "AbortError" ? "Timed out." : ("Could not reach OpenAI (" + (x && x.message ? x.message : x) + ")."); break; }
       }
     }
     return { error: last || "Failed." };
